@@ -9,6 +9,8 @@ Scopes are optional. Commits from before that convention are listed under Other.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-03
+
 ### Features
 
 - add mini.test suites and rust-analyzer inactive-code signs ([ec69091](https://github.com/LFSCamargo/nvim.setup/commit/ec690916608c48ee666b5d297ad7e47300307792))
@@ -248,7 +250,8 @@ Scopes are optional. Commits from before that convention are listed under Other.
 - Let clicking a chat pane enter terminal input and add a simulated UI e2e check. ([12dce18](https://github.com/LFSCamargo/nvim.setup/commit/12dce188d82256d71d64432a354c01115fec7243))
 - Package Neovim setup with portable install and maintenance scripts ([4a3edaa](https://github.com/LFSCamargo/nvim.setup/commit/4a3edaabc8c887c475080a22263e0a66af1a05f9))
 
-[Unreleased]: https://github.com/LFSCamargo/nvim.setup/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/LFSCamargo/nvim.setup/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/LFSCamargo/nvim.setup/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/LFSCamargo/nvim.setup/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/LFSCamargo/nvim.setup/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/LFSCamargo/nvim.setup/compare/v2.0.0...v2.1.0
