@@ -9,6 +9,10 @@ Scopes are optional. Commits from before that convention are listed under Other.
 
 ## [Unreleased]
 
+### Chores
+
+- **toolchain:** pin Node version ([4df9156](https://github.com/LFSCamargo/nvim.setup/commit/4df915651bc48ca56dc733b3d3812ac220e00f93))
+
 ## [2.3.0] - 2026-12-03
 
 ### Features
