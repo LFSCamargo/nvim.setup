@@ -27,7 +27,13 @@ vim.lsp.config('vtsls', {
 })
 vim.lsp.config('jsonls', { settings = { json = { validate = { enable = true } } } })
 vim.lsp.config('yamlls', { settings = { yaml = { keyOrdering = false } } })
-vim.lsp.config('rust_analyzer', { settings = { ['rust-analyzer'] = { check = { command = 'clippy' } } } })
+vim.lsp.config('rust_analyzer', {
+  settings = {
+    ['rust-analyzer'] = {
+      check = { command = 'clippy' },
+    },
+  },
+})
 
 -- lua-language-server: `vim` is the Neovim API. Prefer a project .luarc.json when present.
 vim.lsp.config('lua_ls', {
@@ -75,7 +81,9 @@ vim.lsp.enable({
   'lua_ls',
 })
 
+require('modules.lsp.inactive')
 vim.diagnostic.config({
+  inactive_code = true,
   virtual_text = { spacing = 2 },
   severity_sort = true,
   float = { border = 'rounded' },

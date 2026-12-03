@@ -12,8 +12,31 @@ local composer_marks = api.nvim_create_namespace('GitComposer')
 
 require('modules.sidebar.tree')
 
+local panel_resize
+
 function M.width()
-  return math.max(1, math.floor(vim.o.columns * 0.20))
+  local ok, settings = pcall(require, 'modules.settings')
+  if ok and settings.panel_width then
+    return settings.panel_width('sidebar_width', 20)
+  end
+  return math.max(1, math.floor(vim.o.columns * 20 / 100))
+end
+
+function M.apply_width()
+  if git_win and api.nvim_win_is_valid(git_win) then
+    local target = M.width()
+    if api.nvim_win_get_width(git_win) == target then
+      return
+    end
+    local function set()
+      pcall(api.nvim_win_set_width, git_win, target)
+    end
+    if panel_resize then
+      panel_resize.wrap(set)
+    else
+      set()
+    end
+  end
 end
 
 function M.file_icon(path)
@@ -1227,14 +1250,21 @@ function M.git()
   require('modules.themes').close()
   require('modules.extensions').close()
   require('nvim-tree.api').tree.close()
-  vim.cmd('topleft vsplit')
-  git_win = api.nvim_get_current_win()
-  git_buf = api.nvim_create_buf(false, true)
-  configure_side(git_win, git_buf, 'git-changes')
-  api.nvim_win_set_width(git_win, M.width())
-  bind_list_keys()
-  open_composer()
-  open_log()
+  local function open_git_layout()
+    vim.cmd('topleft vsplit')
+    git_win = api.nvim_get_current_win()
+    git_buf = api.nvim_create_buf(false, true)
+    configure_side(git_win, git_buf, 'git-changes')
+    pcall(api.nvim_win_set_width, git_win, M.width())
+    bind_list_keys()
+    open_composer()
+    open_log()
+  end
+  if panel_resize then
+    panel_resize.wrap(open_git_layout)
+  else
+    open_git_layout()
+  end
   M.refresh()
 end
 
@@ -1273,9 +1303,7 @@ api.nvim_create_autocmd('VimResized', {
     if M.view ~= 'git' then
       return
     end
-    if valid(git_win) then
-      api.nvim_win_set_width(git_win, M.width())
-    end
+    M.apply_width()
     if valid(composer_win) then
       api.nvim_win_set_height(composer_win, 5)
     end
@@ -1366,6 +1394,19 @@ function M.winbar()
   end
   out[#out + 1] = '%=%#WinBar#%0@v:lua.SidebarHideBothClick@ − %T%#WinBar#'
   return table.concat(out)
+end
+
+do
+  local ok, settings = pcall(require, 'modules.settings')
+  if ok and settings.bind_panel_resize then
+    panel_resize = settings.bind_panel_resize({
+      key = 'sidebar_width',
+      get_win = function()
+        return git_win
+      end,
+      apply = M.apply_width,
+    })
+  end
 end
 
 return M

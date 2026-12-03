@@ -3,11 +3,24 @@
 -- `codex resume <uuid>`, `agent --resume=<uuid>`, `claude --resume <uuid>`,
 -- `opencode --session <id>`, `agy --conversation <id>`.
 
-local M = { sessions = {}, active = nil, win = nil }
+local M = { sessions = {}, active = nil, win = nil, fullscreen = false }
 local next_id = 0
+local panel_resize
 
 local function width()
-  return math.max(1, math.floor(vim.o.columns * 0.28))
+  local ok, settings = pcall(require, 'modules.settings')
+  if ok and settings.panel_width then
+    return settings.panel_width('agent_width', 28)
+  end
+  return math.max(1, math.floor(vim.o.columns * 28 / 100))
+end
+
+local function wrap_resize(fn)
+  if panel_resize then
+    panel_resize.wrap(fn)
+  else
+    fn()
+  end
 end
 
 local function valid_win()
@@ -86,35 +99,81 @@ local function known_ids(name)
   return seen
 end
 
-local function newest_codex_uuid(cwd, known)
-  local path = vim.fn.expand('~/.codex/session_index.jsonl')
-  local fd = vim.uv.fs_open(path, 'r', 384)
+local function codex_index_path()
+  return (vim.env.E2E_DIR and (vim.env.E2E_DIR .. '/codex-session-index.jsonl'))
+    or vim.fn.expand('~/.codex/session_index.jsonl')
+end
+
+local function read_codex_rows()
+  local fd = vim.uv.fs_open(codex_index_path(), 'r', 384)
   if not fd then
-    return nil
+    return {}
   end
   local stat = vim.uv.fs_fstat(fd)
   local raw = stat and vim.uv.fs_read(fd, stat.size, 0) or ''
   vim.uv.fs_close(fd)
-  local best
-  local abs = vim.fn.fnamemodify(cwd, ':p')
+  local rows = {}
   for line in vim.gsplit(raw, '\n', { plain = true, trimempty = true }) do
     local ok, row = pcall(vim.json.decode, line)
     if ok and type(row) == 'table' then
-      local id = row.id or row.session_id or row.uuid
-      local row_cwd = row.cwd or row.cwd_path or row.directory or row.workdir
-      if persist_uuid(id) and not known[id] then
-        if not row_cwd or vim.fn.fnamemodify(row_cwd, ':p') == abs then
-          best = id
-        end
+      rows[#rows + 1] = row
+    end
+  end
+  return rows
+end
+
+local function codex_baseline()
+  local seen = {}
+  for _, row in ipairs(read_codex_rows()) do
+    local id = row.id or row.session_id or row.uuid
+    if persist_uuid(id) then
+      seen[id] = true
+    end
+  end
+  return seen
+end
+
+local function newest_codex_uuid(cwd, known, baseline)
+  local best
+  local abs = vim.fn.fnamemodify(cwd, ':p'):gsub('/+$', '')
+  for _, row in ipairs(read_codex_rows()) do
+    local id = row.id or row.session_id or row.uuid
+    local row_cwd = row.cwd or row.cwd_path or row.directory or row.workdir
+    if persist_uuid(id) and not known[id] and not (baseline and baseline[id]) then
+      local row_abs = row_cwd and vim.fn.fnamemodify(row_cwd, ':p'):gsub('/+$', '') or nil
+      if not row_abs or row_abs == abs then
+        best = id
       end
     end
   end
   return best
 end
 
-local function newest_claude_uuid(cwd, known)
+local function claude_project_dir(cwd)
   local abs = vim.fn.fnamemodify(cwd, ':p'):gsub('/$', '')
-  local dir = vim.fn.expand('~/.claude/projects/' .. abs:gsub('[^%w]', '-'))
+  local escaped = abs:gsub('[^%w]', '-')
+  return (vim.env.E2E_DIR and (vim.env.E2E_DIR .. '/claude-projects/' .. escaped))
+    or vim.fn.expand('~/.claude/projects/' .. escaped)
+end
+
+local function claude_baseline(cwd)
+  local seen = {}
+  local handle = vim.uv.fs_scandir(claude_project_dir(cwd))
+  while handle do
+    local name = vim.uv.fs_scandir_next(handle)
+    if not name then
+      break
+    end
+    local id = name:match('^([%x%-]+)%.jsonl$')
+    if persist_uuid(id) then
+      seen[id] = true
+    end
+  end
+  return seen
+end
+
+local function newest_claude_uuid(cwd, known, baseline)
+  local dir = claude_project_dir(cwd)
   local handle = vim.uv.fs_scandir(dir)
   local best, best_mtime
   while handle do
@@ -123,9 +182,9 @@ local function newest_claude_uuid(cwd, known)
       break
     end
     local id = name:match('^([%x%-]+)%.jsonl$')
-    if persist_uuid(id) and not known[id] then
+    if persist_uuid(id) and not known[id] and not (baseline and baseline[id]) then
       local stat = vim.uv.fs_stat(dir .. '/' .. name)
-      local mtime = stat and stat.mtime and stat.mtime.sec or 0
+      local mtime = stat and stat.mtime and ((stat.mtime.sec * 1e9) + (stat.mtime.nsec or 0)) or 0
       if not best_mtime or mtime >= best_mtime then
         best, best_mtime = id, mtime
       end
@@ -190,6 +249,7 @@ local CLIS = {
     resume = function(id)
       return { 'codex', 'resume', id }
     end,
+    baseline = codex_baseline,
     capture = newest_codex_uuid,
   },
   cursor = {
@@ -225,6 +285,7 @@ local CLIS = {
     resume = function(id)
       return { 'claude', '--resume', id }
     end,
+    baseline = claude_baseline,
     capture = newest_claude_uuid,
   },
   opencode = {
@@ -261,6 +322,9 @@ local CLIS = {
     end,
     resume = function(id)
       return { 'agy', '--conversation', id }
+    end,
+    baseline = function(cwd)
+      return require('modules.agents.antigravity').latest(cwd, {})
     end,
     capture = function(cwd, known, baseline)
       local id = require('modules.agents.antigravity').latest(cwd, known)
@@ -316,7 +380,7 @@ function M.capture_pending()
   for _, id in ipairs(ids) do
     local session = M.sessions[id]
     local cli = session and CLIS[session.name]
-    if session and session.name == 'antigravity' and cli and not persist_id(session.uuid) then
+    if session and not session.exited and cli and cli.capture and not persist_id(session.uuid) then
       session.uuid = cli.capture(vim.fn.getcwd(), known_ids(session.name), session.capture_baseline)
     end
   end
@@ -330,9 +394,115 @@ function M.is_chat(buf)
   return vim.b[buf].chat_id ~= nil
 end
 
+local mouse_gesture = nil
+
+local function scrolled_up(win)
+  return vim.api.nvim_win_call(win, function()
+    return vim.fn.line('w$') < vim.fn.line('$')
+  end)
+end
+
+local function clear_visual()
+  local mode = vim.fn.mode()
+  if mode:find('[vV\22]') then
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
+  end
+end
+
+local function is_select_gesture(gesture, pos)
+  local mode = vim.fn.mode()
+  if mode:find('[vV\22sS\19]') then
+    return true
+  end
+  if not gesture then
+    return false
+  end
+  if gesture.dragged or gesture.multi then
+    return true
+  end
+  return pos.winid ~= gesture.win
+    or pos.line ~= gesture.line
+    or pos.column ~= gesture.col
+    or pos.screenrow ~= gesture.row
+    or pos.screencol ~= gesture.scol
+end
+
+function M.on_mouse_press(pos, multi)
+  if not pos or pos.winid == 0 or pos.line <= 0 or not vim.api.nvim_win_is_valid(pos.winid) then
+    mouse_gesture = nil
+    return
+  end
+  local buf = vim.api.nvim_win_get_buf(pos.winid)
+  if not M.is_chat(buf) then
+    mouse_gesture = nil
+    return
+  end
+  mouse_gesture = {
+    win = pos.winid,
+    line = pos.line,
+    col = pos.column,
+    row = pos.screenrow,
+    scol = pos.screencol,
+    dragged = false,
+    multi = multi == true,
+  }
+end
+
+function M.on_mouse_drag(pos)
+  if mouse_gesture then
+    mouse_gesture.dragged = true
+    return
+  end
+  if pos and pos.winid ~= 0 and vim.api.nvim_win_is_valid(pos.winid) then
+    local buf = vim.api.nvim_win_get_buf(pos.winid)
+    if M.is_chat(buf) then
+      mouse_gesture = {
+        win = pos.winid,
+        line = pos.line,
+        col = pos.column,
+        row = pos.screenrow,
+        scol = pos.screencol,
+        dragged = true,
+        multi = false,
+      }
+    end
+  end
+end
+
+function M.on_mouse_release(pos)
+  local gesture = mouse_gesture
+  if not pos or pos.winid == 0 or pos.line <= 0 then
+    mouse_gesture = nil
+    return
+  end
+  vim.schedule(function()
+    mouse_gesture = nil
+    if not vim.api.nvim_win_is_valid(pos.winid) or vim.api.nvim_get_current_win() ~= pos.winid then
+      return
+    end
+    local buf = vim.api.nvim_win_get_buf(pos.winid)
+    local id = vim.b[buf].chat_id
+    local session = M.sessions[id]
+    if id and (not session or session.exited) then
+      M.close(id)
+      return
+    end
+    if not session or vim.bo[buf].buftype ~= 'terminal' then
+      return
+    end
+    if is_select_gesture(gesture, pos) or scrolled_up(pos.winid) then
+      return
+    end
+    vim.cmd.startinsert()
+  end)
+end
+
 -- Enter terminal-input mode after the window actually owns the buffer.
 local function focus_input(win, buf)
   vim.schedule(function()
+    if mouse_gesture then
+      return
+    end
     if
       not vim.api.nvim_win_is_valid(win)
       or vim.api.nvim_get_current_win() ~= win
@@ -347,6 +517,10 @@ local function focus_input(win, buf)
       return
     end
     if vim.bo[buf].buftype == 'terminal' then
+      local mode = vim.fn.mode()
+      if mode:find('[vV\22]') or scrolled_up(win) then
+        return
+      end
       vim.cmd.startinsert()
     end
   end)
@@ -523,8 +697,10 @@ function M.show(id)
     vim.cmd('clearjumps')
   end)
   disable_jumplist(session.buf)
-  vim.api.nvim_win_set_width(M.win, width())
-  vim.wo[M.win].winfixwidth = true
+  wrap_resize(function()
+    vim.api.nvim_win_set_width(M.win, M.fullscreen and vim.o.columns or width())
+    vim.wo[M.win].winfixwidth = not M.fullscreen
+  end)
   -- TUIs (Cursor Agent input box) break when wrap reflows their cells.
   vim.wo[M.win].wrap = false
   vim.wo[M.win].linebreak = false
@@ -540,6 +716,7 @@ function M.show(id)
   M.active = id
   vim.cmd('redrawstatus')
   if vim.bo[session.buf].buftype == 'terminal' then
+    clear_visual()
     vim.cmd.startinsert()
   end
 end
@@ -578,7 +755,7 @@ function M.new(name, opts)
     name = name,
     uuid = uuid,
     label = opts.label or (cli.prefix .. id),
-    capture_baseline = name == 'antigravity' and not restoring and cli.capture(vim.fn.getcwd(), {}) or nil,
+    capture_baseline = (not restoring and cli.baseline) and cli.baseline(vim.fn.getcwd()) or nil,
   }
   M.sessions[id] = session
   M.show(id)
@@ -633,6 +810,11 @@ function M.new(name, opts)
       vim.api.nvim_chan_send(session.job, '\27')
     end
   end, { buffer = buf, nowait = true, desc = 'Send Escape to agent' })
+  vim.keymap.set('n', '<CR>', function()
+    if not session.exited and vim.bo[buf].buftype == 'terminal' then
+      vim.cmd.startinsert()
+    end
+  end, { buffer = buf, desc = 'Focus agent input' })
   vim.cmd.startinsert()
   persist()
 end
@@ -647,6 +829,31 @@ function M.hide()
     pcall(vim.api.nvim_win_close, M.win, false)
   end
   M.win = nil
+  M.fullscreen = false
+end
+
+function M.apply_width()
+  if not valid_win() then
+    return
+  end
+  local target = M.fullscreen and vim.o.columns or width()
+  local fix = not M.fullscreen
+  if vim.wo[M.win].winfixwidth == fix and vim.api.nvim_win_get_width(M.win) == target then
+    return
+  end
+  wrap_resize(function()
+    vim.wo[M.win].winfixwidth = fix
+    vim.api.nvim_win_set_width(M.win, target)
+  end)
+end
+
+function M.toggle_fullscreen()
+  if not valid_win() then
+    return false
+  end
+  M.fullscreen = not M.fullscreen
+  M.apply_width()
+  return M.fullscreen
 end
 
 -- Toggle this CLI's pane: hide if it is already showing, else focus or start it.
@@ -711,11 +918,24 @@ end
 
 vim.api.nvim_create_autocmd('VimResized', {
   callback = function()
-    if valid_win() then
-      vim.api.nvim_win_set_width(M.win, width())
-    end
+    M.apply_width()
   end,
 })
+do
+  local ok, settings = pcall(require, 'modules.settings')
+  if ok and settings.bind_panel_resize then
+    panel_resize = settings.bind_panel_resize({
+      key = 'agent_width',
+      get_win = function()
+        return M.win
+      end,
+      apply = M.apply_width,
+      is_fullscreen = function()
+        return M.fullscreen
+      end,
+    })
+  end
+end
 vim.api.nvim_create_autocmd({ 'WinEnter', 'BufEnter' }, {
   callback = function(ev)
     local win = vim.api.nvim_get_current_win()
@@ -731,6 +951,9 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufEnter' }, {
 vim.api.nvim_create_user_command('AddSelectionToChat', M.attach_selection, {})
 vim.api.nvim_create_user_command('AddFileToChat', M.attach_current_file, {})
 vim.api.nvim_create_user_command('AgentSelect', M.select, {})
+vim.api.nvim_create_user_command('AgentFullscreen', function()
+  M.toggle_fullscreen()
+end, {})
 for _, name in ipairs(M.order) do
   vim.api.nvim_create_user_command(CLIS[name].command, function()
     M.toggle(name)

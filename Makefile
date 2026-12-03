@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
-.PHONY: help bootstrap deps doctor install fonts plugins parsers tools validate update upgrade capture bump hscroll check e2e test scan commitlint changelog
+.PHONY: help bootstrap deps doctor install fonts plugins parsers tools validate update upgrade capture bump hscroll check e2e test test-deps test-mini test-unit test-integration test-e2e scan commitlint changelog
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
 
@@ -56,6 +56,23 @@ e2e: ## Exercise local chat focus and input using a simulated Neovim UI
 	@bash scripts/e2e.sh
 
 test: check e2e ## Syntax-check Lua/shell and run the simulated UI e2e tests
+
+NVIM_TEST ?= NVIM_WRAPPER=0 nvim --clean --headless -n -u tests/minimal_init.lua
+
+test-deps: ## Fetch mini.test into .deps/mini.test if missing
+	@if [[ ! -d .deps/mini.test ]]; then mkdir -p .deps && git clone --depth 1 https://github.com/nvim-mini/mini.test .deps/mini.test; fi
+
+test-mini: test-deps ## Run all mini.test unit, integration, and E2E suites
+	@$(NVIM_TEST) -c "lua MiniTest.run()"
+
+test-unit: test-deps ## Run mini.test unit suites
+	@$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.glob('tests/unit/test_*.lua', false, true) end } })"
+
+test-integration: test-deps ## Run mini.test integration suites
+	@$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.glob('tests/integration/test_*.lua', false, true) end } })"
+
+test-e2e: test-deps ## Run mini.test E2E suites
+	@$(NVIM_TEST) -c "lua MiniTest.run({ collect = { find_files = function() return vim.fn.glob('tests/e2e/test_*.lua', false, true) end } })"
 
 scan: ## Fail on OWASP SAST findings and moderate-or-higher npm advisories
 	@bash scripts/scan.sh

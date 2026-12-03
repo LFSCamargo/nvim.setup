@@ -166,9 +166,19 @@ local function notify_missing_file(buf)
   vim.b[buf].missing_file_notified = true
   local name = api.nvim_buf_get_name(buf)
   local label = name ~= '' and vim.fn.fnamemodify(name, ':.') or '[No Name]'
+  local prefix = 'File no longer exists on disk: '
+  local limit = math.max(12, vim.o.columns - #prefix - 16)
+  if vim.fn.strdisplaywidth(label) > limit then
+    label = '...' .. label:sub(-(limit - 3))
+  end
   vim.schedule(function()
-    vim.notify('File no longer exists on disk: ' .. label, vim.log.levels.WARN)
+    vim.notify(prefix .. label, vim.log.levels.WARN)
   end)
+end
+
+local pending_set_win, pending_set_buf
+function M._apply_set_buf()
+  api.nvim_win_set_buf(pending_set_win, pending_set_buf)
 end
 
 -- Safely show buf in win even if its file disappeared on disk (Vim:E211).
@@ -176,7 +186,10 @@ function M.set_buf(win, buf)
   if not (win and api.nvim_win_is_valid(win) and buf and api.nvim_buf_is_valid(buf)) then
     return false
   end
-  local ok, err = pcall(api.nvim_win_set_buf, win, buf)
+  pending_set_win, pending_set_buf = win, buf
+  local ok, err =
+    pcall(vim.cmd, { cmd = 'lua', args = { 'require("modules.tabs")._apply_set_buf()' }, mods = { silent = true } })
+  pending_set_win, pending_set_buf = nil, nil
   if ok then
     return true
   end

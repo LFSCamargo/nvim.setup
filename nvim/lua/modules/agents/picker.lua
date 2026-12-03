@@ -492,8 +492,10 @@ function M.close(restore)
   selected_idx = 1
   filtered = {}
   row_map = {}
-  pcall(vim.cmd.stopinsert)
   if valid(old_win) then
+    if api.nvim_get_current_win() == old_win then
+      pcall(vim.cmd.stopinsert)
+    end
     pcall(api.nvim_win_close, old_win, true)
   end
   if restore and valid(old_origin) then
@@ -645,7 +647,7 @@ local function bind_keys()
   end, opts)
   vim.keymap.set('i', '<Esc>', '<C-\\><C-n>', opts)
 
-  vim.keymap.set('n', '<LeftMouse>', function()
+  vim.keymap.set({ 'n', 'i' }, '<LeftMouse>', function()
     local mouse = vim.fn.getmousepos()
     if mouse.winid == win and mouse.line > 0 then
       vim.schedule(function()
@@ -658,6 +660,9 @@ local function bind_keys()
         end
         local entry = row_map[mouse.line]
         if entry and (not layout_wide or mouse.column <= layout_left_w) then
+          if filtering then
+            pcall(vim.cmd.stopinsert)
+          end
           M.choose(entry.name)
         end
       end)

@@ -1245,6 +1245,91 @@ local ok, err = xpcall(function()
   wait_for('clicking the current chat restores input', function()
     return request('nvim_get_mode').mode == 't'
   end)
+  -- Regression: drag-selecting in chat must keep Visual mode without refocusing
+  -- terminal input, scrolled-up clicks must not yank the viewport back down,
+  -- and clicking the chat tab or pressing Enter in Normal mode must refocus input.
+  local function drag_chat(win)
+    local pos = request('nvim_win_get_position', win)
+    request('nvim_input_mouse', 'left', 'press', '', 0, pos[1] + 2, pos[2] + 1)
+    vim.wait(20)
+    request('nvim_input_mouse', 'left', 'drag', '', 0, pos[1] + 2, pos[2] + 6)
+    vim.wait(20)
+    request('nvim_input_mouse', 'left', 'release', '', 0, pos[1] + 2, pos[2] + 6)
+  end
+
+  eval([[
+    local a = require('modules.agents')
+    local s = a.sessions[vim.b.chat_id]
+    vim.bo[s.buf].modifiable = true
+    vim.api.nvim_buf_set_lines(s.buf, 0, -1, false, { 'agent line 1', 'agent line 2', 'agent line 3' })
+    vim.bo[s.buf].modifiable = false
+  ]])
+  click(editor)
+  wait_for('editor focus before chat drag select', function()
+    return request('nvim_get_current_win') == editor
+  end)
+  drag_chat(chat)
+  wait_for('drag selection in chat stays in Visual mode', function()
+    local m = request('nvim_get_mode').mode
+    return request('nvim_get_current_win') == chat and (m == 'v' or m == 'V' or m == '\22')
+  end)
+  vim.wait(100)
+  assert(request('nvim_get_mode').mode ~= 't', 'drag selection in chat must not redirect back to terminal input')
+  eval(string.format('_G.ChatTabClick(%d, 0, "l")', eval('return vim.b.chat_id')))
+  wait_for('chat tab click clears Visual mode and restores input', function()
+    return request('nvim_get_mode').mode == 't'
+  end)
+  request('nvim_input', '<C-\\><C-n>')
+  wait_for('normal mode before CR refocus', function()
+    return request('nvim_get_mode').mode == 'n'
+  end)
+  request('nvim_input', '<CR>')
+  wait_for('Enter in chat normal mode restores input', function()
+    return request('nvim_get_mode').mode == 't'
+  end)
+
+  -- Regression: scrolled-up chat selection and clicks must stay scrolled up.
+  eval([[
+    local a = require('modules.agents')
+    local id = vim.b.chat_id
+    local s = a.sessions[id]
+    local lines = {}
+    for i = 1, 80 do lines[i] = 'output line ' .. i end
+    vim.bo[s.buf].modifiable = true
+    vim.api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
+    vim.bo[s.buf].modifiable = false
+  ]])
+  wait_for('terminal scrollback populated', function()
+    return eval('return vim.fn.line("$") >= 60')
+  end)
+  request('nvim_input', '<C-\\><C-n>')
+  wait_for('normal mode before scrolling up', function()
+    return request('nvim_get_mode').mode == 'n'
+  end)
+  eval('vim.api.nvim_win_set_cursor(0, { 5, 0 }); vim.cmd("normal! zt")')
+  local top_before = eval('return vim.fn.winsaveview().topline')
+  assert(eval('return vim.fn.line("w$") < vim.fn.line("$")'), 'chat should be scrolled up')
+  click(chat)
+  vim.wait(100)
+  assert(request('nvim_get_mode').mode ~= 't', 'regular click while scrolled up must not jump back to input')
+  assert(
+    eval('return vim.fn.winsaveview().topline') == top_before,
+    'regular click while scrolled up must keep scroll position'
+  )
+  drag_chat(chat)
+  wait_for('drag selection while scrolled up stays in Visual mode', function()
+    local m = request('nvim_get_mode').mode
+    return m == 'v' or m == 'V' or m == '\22'
+  end)
+  assert(
+    eval('return vim.fn.winsaveview().topline') == top_before,
+    'drag selection while scrolled up must keep scroll position'
+  )
+  eval(string.format('_G.ChatTabClick(%d, 0, "l")', eval('return vim.b.chat_id')))
+  wait_for('tab click from scrolled-up Visual mode focuses input', function()
+    return request('nvim_get_mode').mode == 't'
+  end)
+
   eval("require('modules.agents').show(2)")
   wait_for('second chat input', function()
     return eval('return vim.b.chat_id') == 2 and request('nvim_get_mode').mode == 't'
@@ -2154,7 +2239,13 @@ local ok, err = xpcall(function()
       local buf = vim.api.nvim_win_get_buf(vim.g.e2e_tree_win)
       local marks = vim.api.nvim_buf_get_extmarks(buf, vim.api.nvim_get_namespaces().SidebarTreeSpacing, 0, -1,
         { details = true })
-      return #marks == 1 and marks[1][2] == 0 and marks[1][4].virt_lines_above == true
+      if #marks ~= 1 or marks[1][2] ~= 0 or marks[1][4].virt_lines_above ~= true then
+        return false
+      end
+      vim.cmd('redraw')
+      local sp = vim.fn.screenpos(vim.g.e2e_tree_win, 1, 1)
+      local top = vim.api.nvim_win_get_position(vim.g.e2e_tree_win)[1]
+      return sp.row >= top + 3
     ]])
   end)
   local tree_pos = eval([[return vim.fn.screenpos(vim.g.e2e_tree_win, 1, 1)]])
@@ -2978,7 +3069,16 @@ local ok, err = xpcall(function()
     return eval("return vim.api.nvim_buf_get_name(0) == ''")
   end)
   local blank_tab = eval('return vim.api.nvim_get_current_buf()')
-  local wins_before_find = eval('return #vim.api.nvim_tabpage_list_wins(0)')
+  local count_non_floating = [[
+    local n = 0
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_win_get_config(w).relative == '' then
+        n = n + 1
+      end
+    end
+    return n
+  ]]
+  local wins_before_find = eval(count_non_floating)
   eval([[
     vim.api.nvim_create_user_command('FindProjectFiles', function()
       require('modules.tabs').open_from_fzf({ vim.env.E2E_DIR .. '/repo/new.txt' })
@@ -2990,7 +3090,7 @@ local ok, err = xpcall(function()
   end)
   assert(in_mid_editor(), 'Ctrl-P should open the file in the mid editor')
   assert(
-    eval('return #vim.api.nvim_tabpage_list_wins(0)') == wins_before_find,
+    eval(count_non_floating) == wins_before_find,
     'Ctrl-P should reuse the mid editor, not split like a new Vim window'
   )
   assert(
@@ -3534,6 +3634,118 @@ local ok, err = xpcall(function()
   ]])
   print('PASS: AI agent brand glyphs, ASCII logos, and floating chat picker')
 
+  -- Focus control regression tests: clicking agent pane from visual mode & picker interactions.
+  eval([[
+    local a = require('modules.agents')
+    if not (a.win and vim.api.nvim_win_is_valid(a.win)) then
+      a.focus_active()
+    end
+  ]])
+  wait_for('agent pane is visible', function()
+    return eval("local a = require('modules.agents'); return a.win ~= nil and vim.api.nvim_win_is_valid(a.win)")
+  end)
+  eval([[
+    vim.api.nvim_set_current_win(require('modules.tabs').editor_win() or 0)
+    vim.cmd.stopinsert()
+  ]])
+  request('nvim_input', 'v')
+  wait_for('editor enters visual mode', function()
+    return request('nvim_get_mode').mode == 'v'
+  end)
+  local agent_pos = eval([[
+    local pos = vim.fn.win_screenpos(require('modules.agents').win)
+    return { row = pos[1], col = pos[2] }
+  ]])
+  request('nvim_input_mouse', 'left', 'press', '', 0, agent_pos.row, agent_pos.col)
+  request('nvim_input_mouse', 'left', 'release', '', 0, agent_pos.row, agent_pos.col)
+  wait_for('clicking agent pane from visual mode enters terminal mode', function()
+    return eval("return vim.api.nvim_get_current_win() == require('modules.agents').win")
+      and request('nvim_get_mode').mode == 't'
+  end)
+
+  -- Visual mode inside agent pane -> clicking agent pane returns to terminal mode.
+  request('nvim_input', '<C-\\><C-n>v')
+  wait_for('agent pane enters visual mode', function()
+    return request('nvim_get_mode').mode == 'v'
+  end)
+  request('nvim_input_mouse', 'left', 'press', '', 0, agent_pos.row, agent_pos.col)
+  request('nvim_input_mouse', 'left', 'release', '', 0, agent_pos.row, agent_pos.col)
+  wait_for('clicking agent pane from its own visual mode enters terminal mode', function()
+    return eval("return vim.api.nvim_get_current_win() == require('modules.agents').win")
+      and request('nvim_get_mode').mode == 't'
+  end)
+
+  -- Clicking outside AgentSelect onto agent pane closes picker and keeps terminal mode.
+  eval('vim.cmd.AgentSelect()')
+  wait_for('AgentSelect opens over agent pane', function()
+    return eval("return require('modules.agents.picker').visible()")
+  end)
+  request('nvim_input_mouse', 'left', 'press', '', 0, agent_pos.row, agent_pos.col)
+  request('nvim_input_mouse', 'left', 'release', '', 0, agent_pos.row, agent_pos.col)
+  wait_for('clicking agent pane closes picker and enters terminal mode', function()
+    return eval("return not require('modules.agents.picker').visible()")
+      and eval("return vim.api.nvim_get_current_win() == require('modules.agents').win")
+      and request('nvim_get_mode').mode == 't'
+  end)
+
+  -- Clicking an item in AgentSelect while filtering in Insert mode selects it.
+  eval('vim.cmd.AgentSelect()')
+  wait_for('AgentSelect opens for filter click test', function()
+    return eval("return require('modules.agents.picker').visible()")
+  end)
+  request('nvim_input', '/')
+  wait_for('picker enters filter insert mode', function()
+    return eval("return require('modules.agents.picker').state().filtering") and request('nvim_get_mode').mode == 'i'
+  end)
+  local item_pos = eval([[
+    local st = require('modules.agents.picker').state()
+    local pos = vim.fn.win_screenpos(st.win)
+    return { row = pos[1] + 2, col = pos[2] + 1 }
+  ]])
+  request('nvim_input_mouse', 'left', 'press', '', 0, item_pos.row, item_pos.col)
+  request('nvim_input_mouse', 'left', 'release', '', 0, item_pos.row, item_pos.col)
+  wait_for('clicking picker item in filter insert mode selects and closes picker', function()
+    return eval("return not require('modules.agents.picker').visible()")
+  end)
+  eval([[
+    local a = require('modules.agents')
+    local ids = vim.tbl_keys(a.sessions)
+    table.sort(ids)
+    while #ids > ]] .. sessions_before_picker .. [[ do
+      a.close(table.remove(ids))
+    end
+  ]])
+  print('PASS: agent focus control and picker mouse/mode regressions')
+
+  -- Panel width settings & agent fullscreen/minimize toggle.
+  eval([[
+    local a = require('modules.agents')
+    if not (a.win and vim.api.nvim_win_is_valid(a.win)) then
+      a.focus_active()
+    end
+  ]])
+  wait_for('agent pane open for resize/fullscreen test', function()
+    return eval("local a = require('modules.agents'); return a.win ~= nil and vim.api.nvim_win_is_valid(a.win)")
+  end)
+  local before_w = eval("return vim.api.nvim_win_get_width(require('modules.agents').win)")
+  eval("require('modules.settings').set('agent_width', 40)")
+  wait_for('agent_width setting live-resizes agent pane', function()
+    return eval("return vim.api.nvim_win_get_width(require('modules.agents').win)") > before_w
+  end)
+  local sidebar_w = eval('return math.floor(vim.o.columns * 40 / 100)')
+  eval('vim.cmd.AgentFullscreen()')
+  wait_for('AgentFullscreen expands agent pane', function()
+    return eval("return require('modules.agents').fullscreen == true")
+      and eval("return vim.api.nvim_win_get_width(require('modules.agents').win)") > sidebar_w
+  end)
+  eval('vim.cmd.AgentFullscreen()')
+  wait_for('AgentFullscreen minimizes back to right sidebar width', function()
+    return eval("return require('modules.agents').fullscreen == false")
+      and eval("return vim.api.nvim_win_get_width(require('modules.agents').win)") == sidebar_w
+  end)
+  eval("require('modules.settings').set('agent_width', 28)")
+  print('PASS: panel width settings and agent fullscreen toggle')
+
   eval([[
     vim.api.nvim_set_current_win(require('modules.tabs').editor_win() or 0)
     vim.cmd.stopinsert()
@@ -3583,6 +3795,72 @@ local ok, err = xpcall(function()
   ]]),
     'Antigravity conversation ID must be saved with the project session'
   )
+  eval([[
+    local cwd = vim.fn.getcwd()
+    local abs = vim.fn.fnamemodify(cwd, ':p'):gsub('/$', '')
+    local codex_idx = vim.env.E2E_DIR .. '/codex-session-index.jsonl'
+    vim.fn.writefile({
+      vim.json.encode({ id = '00000000-1111-4222-8333-000000000000', cwd = abs }),
+    }, codex_idx)
+    local claude_dir = vim.env.E2E_DIR .. '/claude-projects/' .. abs:gsub('[^%w]', '-')
+    vim.fn.mkdir(claude_dir, 'p')
+    vim.fn.writefile({ '{}' }, claude_dir .. '/00000000-aaaa-4bbb-8ccc-000000000000.jsonl')
+  ]])
+  eval("require('modules.agents').new('codex')")
+  local new_codex_id = eval("return require('modules.agents').active")
+  eval("require('modules.agents').new('claude')")
+  local new_claude_id = eval("return require('modules.agents').active")
+  vim.wait(300)
+  assert(
+    eval(string.format(
+      [[
+      local a = require('modules.agents')
+      return a.sessions[%d].uuid == nil and a.sessions[%d].uuid == nil
+    ]],
+      new_codex_id,
+      new_claude_id
+    )),
+    'new codex and claude chats must ignore stale pre-existing session IDs'
+  )
+  eval([[
+    local cwd = vim.fn.getcwd()
+    local abs = vim.fn.fnamemodify(cwd, ':p'):gsub('/$', '')
+    local codex_idx = vim.env.E2E_DIR .. '/codex-session-index.jsonl'
+    vim.fn.writefile({
+      vim.json.encode({ id = '00000000-1111-4222-8333-000000000000', cwd = abs }),
+      vim.json.encode({ id = '12121212-3434-4565-8787-121212121212', cwd = abs }),
+    }, codex_idx)
+    local claude_dir = vim.env.E2E_DIR .. '/claude-projects/' .. abs:gsub('[^%w]', '-')
+    vim.fn.writefile({ '{}' }, claude_dir .. '/34343434-5656-4787-8989-343434343434.jsonl')
+    require('modules.session').save()
+  ]])
+  assert(
+    eval(string.format(
+      [[
+      local a = require('modules.agents')
+      local saved = table.concat(vim.fn.readfile(require('modules.session').file()), '\n')
+      return a.sessions[%d].uuid == '12121212-3434-4565-8787-121212121212'
+        and a.sessions[%d].uuid == '34343434-5656-4787-8989-343434343434'
+        and saved:find('12121212-3434-4565-8787-121212121212', 1, true) ~= nil
+        and saved:find('34343434-5656-4787-8989-343434343434', 1, true) ~= nil
+        and saved:find('00000000-1111-4222-8333-000000000000', 1, true) == nil
+        and saved:find('00000000-aaaa-4bbb-8ccc-000000000000', 1, true) == nil
+    ]],
+      new_codex_id,
+      new_claude_id
+    )),
+    'session.save must capture pending codex and claude session IDs without keeping old chats'
+  )
+  eval(string.format(
+    [[
+    local a = require('modules.agents')
+    a.close(%d)
+    a.close(%d)
+  ]],
+    new_codex_id,
+    new_claude_id
+  ))
+
   eval("vim.api.nvim_set_current_win(require('modules.tabs').editor_win()); vim.cmd.stopinsert()")
 
   assert(

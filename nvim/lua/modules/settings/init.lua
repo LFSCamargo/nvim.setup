@@ -13,6 +13,8 @@ local defaults = {
   transparent = true,
   session_restore = true,
   theme = 'gruvbox',
+  sidebar_width = 20,
+  agent_width = 28,
 }
 local current = vim.deepcopy(defaults)
 M.defaults = defaults
@@ -22,6 +24,20 @@ M.options = {
   { section = 'Appearance', key = 'transparent', label = 'Transparent background', kind = 'boolean' },
   { section = 'Appearance', key = 'number', label = 'Line numbers', kind = 'boolean' },
   { section = 'Appearance', key = 'relativenumber', label = 'Relative line numbers', kind = 'boolean' },
+  {
+    section = 'Panels',
+    key = 'sidebar_width',
+    label = 'Sidebar width (%)',
+    kind = 'choice',
+    values = { 15, 20, 25, 30, 35, 40 },
+  },
+  {
+    section = 'Panels',
+    key = 'agent_width',
+    label = 'Agent pane width (%)',
+    kind = 'choice',
+    values = { 20, 25, 28, 35, 40, 50 },
+  },
   { section = 'Editing', key = 'indent', label = 'Indent width', kind = 'choice', values = { 2, 4, 8 } },
   { section = 'Editing', key = 'scrolloff', label = 'Scroll margin', kind = 'choice', values = { 0, 3, 5, 8, 10 } },
   { section = 'Editing', key = 'clipboard', label = 'System clipboard', kind = 'boolean' },
@@ -116,11 +132,11 @@ function M.apply()
   vim.o.ignorecase = current.ignorecase
   vim.o.smartcase = current.smartcase
   local tabs = package.loaded['modules.tabs']
-  if tabs and tabs.apply_scroll then
+  if type(tabs) == 'table' and tabs.apply_scroll then
     tabs.apply_scroll()
   end
   local appearance = package.loaded['modules.appearance']
-  if not booting and appearance and appearance.apply then
+  if not booting and type(appearance) == 'table' and appearance.apply then
     appearance.apply()
   end
   require('modules.icons').apply()
@@ -129,8 +145,16 @@ function M.apply()
     M.render()
   end
   local themes = package.loaded['modules.themes']
-  if themes and themes.visible and themes.visible() then
+  if type(themes) == 'table' and themes.visible and themes.visible() then
     themes.render()
+  end
+  local sidebar = package.loaded['modules.sidebar']
+  if type(sidebar) == 'table' and sidebar.apply_width then
+    sidebar.apply_width()
+  end
+  local agents = package.loaded['modules.agents']
+  if type(agents) == 'table' and agents.apply_width then
+    agents.apply_width()
   end
 end
 
@@ -146,7 +170,12 @@ function M.set(key, value)
     not option
     or (option.kind == 'boolean' and type(value) ~= 'boolean')
     or (option.kind == 'theme' and not require('modules.themes').has(value))
-    or (option.values and not vim.tbl_contains(option.values, value))
+    or (
+      option.values
+      and not vim.tbl_contains(option.values, value)
+      and key ~= 'sidebar_width'
+      and key ~= 'agent_width'
+    )
   then
     return false
   end
@@ -362,5 +391,114 @@ api.nvim_create_autocmd('BufWipeout', {
     end
   end,
 })
+
+function M.panel_width(key, default_pct)
+  local pct = tonumber(current[key]) or default_pct
+  pct = math.max(10, math.min(80, pct))
+  return math.max(1, math.floor(vim.o.columns * pct / 100))
+end
+
+-- Track manual border/window resizes while ignoring layout rebalancing from splits, VimResized, or programmatic applies.
+local panel_resizing = false
+local panel_ignore_next = false
+local panel_ignore_timer
+local panel_last_sig
+local panel_bindings = {}
+local panel_hooks_registered = false
+
+local function win_layout_sig()
+  local ids = {}
+  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local ok, cfg = pcall(api.nvim_win_get_config, w)
+    if ok and cfg.relative == '' then
+      ids[#ids + 1] = tostring(w)
+    end
+  end
+  return table.concat(ids, ',') .. ':' .. vim.o.columns
+end
+
+local function wrap_panel_resize(fn)
+  panel_resizing = true
+  panel_ignore_next = true
+  if panel_ignore_timer then
+    panel_ignore_timer:stop()
+    panel_ignore_timer:close()
+  end
+  local ok, err = pcall(fn)
+  panel_resizing = false
+  panel_ignore_timer = vim.defer_fn(function()
+    panel_ignore_timer = nil
+    panel_ignore_next = false
+  end, 150)
+  if not ok then
+    error(err)
+  end
+end
+
+local function ensure_panel_hooks()
+  if panel_hooks_registered then
+    return
+  end
+  panel_hooks_registered = true
+  panel_last_sig = win_layout_sig()
+  api.nvim_create_autocmd('WinClosed', {
+    callback = function()
+      vim.schedule(function()
+        local sig = win_layout_sig()
+        if sig == panel_last_sig then
+          return
+        end
+        panel_last_sig = sig
+        for _, panel in ipairs(panel_bindings) do
+          if panel.apply and not (panel.is_fullscreen and panel.is_fullscreen()) then
+            panel.apply()
+          end
+        end
+      end)
+    end,
+  })
+  api.nvim_create_autocmd('WinResized', {
+    callback = function()
+      if panel_resizing then
+        return
+      end
+      local sig = win_layout_sig()
+      if sig ~= panel_last_sig then
+        panel_last_sig = sig
+        return
+      end
+      if panel_ignore_next then
+        return
+      end
+      local wins = vim.v.event.windows or {}
+      local hit = {}
+      for _, panel in ipairs(panel_bindings) do
+        if not (panel.is_fullscreen and panel.is_fullscreen()) then
+          local win = panel.get_win()
+          if win and api.nvim_win_is_valid(win) and vim.tbl_contains(wins, win) then
+            hit[#hit + 1] = { panel = panel, win = win }
+          end
+        end
+      end
+      if #hit ~= 1 then
+        return
+      end
+      local item = hit[1]
+      local pct = math.max(
+        10,
+        math.min(80, math.floor(api.nvim_win_get_width(item.win) * 100 / math.max(1, vim.o.columns) + 0.5))
+      )
+      if current[item.panel.key] ~= pct then
+        M.set(item.panel.key, pct)
+      end
+    end,
+  })
+end
+
+function M.bind_panel_resize(opts)
+  ensure_panel_hooks()
+  panel_bindings[#panel_bindings + 1] = opts
+  return { wrap = wrap_panel_resize }
+end
 
 return M

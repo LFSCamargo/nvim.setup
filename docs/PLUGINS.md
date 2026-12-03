@@ -91,7 +91,7 @@ Listed in `modules.tooling.packages`. Installed by `make tools`. Versions are no
 | html-lsp, css-lsp                        | HTML / CSS                                               |
 | tailwindcss-language-server              | Tailwind                                                 |
 | eslint-lsp                               | ESLint                                                   |
-| rust-analyzer                            | Rust (Clippy check)                                      |
+| rust-analyzer                            | Rust (Clippy check; inactive `#[cfg]` code marked `┊`)   |
 | gopls                                    | Go                                                       |
 | nomicfoundation-solidity-language-server | Solidity                                                 |
 | taplo                                    | TOML (LSP + format)                                      |

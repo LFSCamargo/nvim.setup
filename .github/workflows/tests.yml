@@ -1,0 +1,29 @@
+name: Neovim Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mini-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: rhysd/action-setup-vim@6471525a0e7a2835e1326455d9f482b6f1745f85 # v1
+        with:
+          neovim: true
+          version: stable
+      - name: Install mini.test
+        run: make test-deps
+      - name: Run Lua syntax and mini.test suites
+        run: |
+          make check
+          make test-mini

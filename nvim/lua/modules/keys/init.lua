@@ -102,9 +102,10 @@ for _, prefix in ipairs(prefixes) do
   end
 end
 
--- Let Neovim handle the click first, then make a clicked live chat writable.
+-- Let Neovim handle the click first, then differentiate regular clicks from
+-- drag/multi-click selections so selecting text in chat terminals stays intact.
 -- Winbar clicks have no buffer line and must keep their own tab actions.
-vim.keymap.set({ 'n', 'i' }, '<LeftMouse>', function()
+vim.keymap.set({ 'n', 'i', 'x', 's' }, '<LeftMouse>', function()
   local pos = vim.fn.getmousepos()
   if pos.winid ~= 0 then
     local ok, crumb = pcall(require, 'modules.breadcrumb')
@@ -118,24 +119,42 @@ vim.keymap.set({ 'n', 'i' }, '<LeftMouse>', function()
       end
     end
   end
-  if pos.line > 0 and pos.winid ~= 0 then
-    vim.schedule(function()
-      if not vim.api.nvim_win_is_valid(pos.winid) or vim.api.nvim_get_current_win() ~= pos.winid then
-        return
-      end
-      local buf = vim.api.nvim_win_get_buf(pos.winid)
-      local agents = require('modules.agents')
-      local id = vim.b[buf].chat_id
-      local session = agents.sessions[id]
-      if id and (not session or session.exited) then
-        agents.close(id)
-      elseif session and vim.bo[buf].buftype == 'terminal' then
-        vim.cmd.startinsert()
-      end
-    end)
+  local agents = package.loaded['modules.agents']
+  if agents and agents.on_mouse_press then
+    agents.on_mouse_press(pos, false)
   end
   return '<LeftMouse>'
 end, { expr = true, desc = 'Focus clicked pane' })
+
+for _, click in ipairs({ '<2-LeftMouse>', '<3-LeftMouse>', '<4-LeftMouse>' }) do
+  vim.keymap.set({ 'n', 'i', 'x', 's' }, click, function()
+    local agents = package.loaded['modules.agents']
+    if agents and agents.on_mouse_press then
+      agents.on_mouse_press(vim.fn.getmousepos(), true)
+    end
+    return click
+  end, { expr = true, desc = 'Track multi-click selection' })
+end
+
+for _, drag in ipairs({ '<LeftDrag>', '<2-LeftDrag>', '<3-LeftDrag>', '<4-LeftDrag>' }) do
+  vim.keymap.set({ 'n', 'i', 'x', 's' }, drag, function()
+    local agents = package.loaded['modules.agents']
+    if agents and agents.on_mouse_drag then
+      agents.on_mouse_drag(vim.fn.getmousepos())
+    end
+    return drag
+  end, { expr = true, desc = 'Track drag selection' })
+end
+
+for _, release in ipairs({ '<LeftRelease>', '<2-LeftRelease>', '<3-LeftRelease>', '<4-LeftRelease>' }) do
+  vim.keymap.set({ 'n', 'i', 'x', 's' }, release, function()
+    local agents = package.loaded['modules.agents']
+    if agents and agents.on_mouse_release then
+      agents.on_mouse_release(vim.fn.getmousepos())
+    end
+    return release
+  end, { expr = true, desc = 'Smart focus on mouse release' })
+end
 
 for _, key in ipairs({ 'h', 'j', 'k', 'l' }) do
   map('n', '<C-' .. key .. '>', '<C-w>' .. key, 'Focus window')

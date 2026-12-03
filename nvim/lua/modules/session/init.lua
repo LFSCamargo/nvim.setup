@@ -144,11 +144,13 @@ local function collect_chats()
   table.sort(ids)
   local sessions = {}
   local active = 1
-  for i, id in ipairs(ids) do
+  for _, id in ipairs(ids) do
     local s = agents.sessions[id]
-    sessions[#sessions + 1] = { name = s.name, uuid = s.uuid, label = s.label }
-    if agents.active == id then
-      active = i
+    if s and not s.exited then
+      sessions[#sessions + 1] = { name = s.name, uuid = s.uuid, label = s.label }
+      if agents.active == id then
+        active = #sessions
+      end
     end
   end
   return { active = active, sessions = sessions }
@@ -348,6 +350,7 @@ vim.api.nvim_create_user_command('SessionQuit', M.quit, {})
 vim.api.nvim_create_autocmd('VimLeavePre', {
   group = api.nvim_create_augroup('NvimSetupSession', { clear = true }),
   callback = function()
+    M.exiting = true
     M.save()
   end,
 })
