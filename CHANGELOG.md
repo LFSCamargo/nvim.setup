@@ -11,6 +11,7 @@ Scopes are optional. Commits from before that convention are listed under Other.
 
 ### Features
 
+- add mini.test suites and rust-analyzer inactive-code signs ([ec69091](https://github.com/LFSCamargo/nvim.setup/commit/ec690916608c48ee666b5d297ad7e47300307792))
 - **breadcrumb:** add diff toggle, path limits, and bottom spacing ([133b5e9](https://github.com/LFSCamargo/nvim.setup/commit/133b5e95409a4b7eece064e3e7178a16b555d9cf))
 - **diff:** add source_buf and per-file diff toggle for breadcrumb integration ([16d94dd](https://github.com/LFSCamargo/nvim.setup/commit/16d94ddebcacb5fead8553f58eedd0937b34a80b))
 
