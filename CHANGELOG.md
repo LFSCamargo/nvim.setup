@@ -32,6 +32,10 @@ Scopes are optional. Commits from before that convention are listed under Other.
 - **web:** raise vitest, playwright, and workspace test timeouts ([082ce05](https://github.com/LFSCamargo/nvim.setup/commit/082ce057c027b0e88ad04e2f4e935a48819431f2))
 - **test:** add run_with_timeout helper and enforce per-test thresholds in shell suite ([04951a2](https://github.com/LFSCamargo/nvim.setup/commit/04951a21f793ce8da7750cfc4e96ba2eddbcd197))
 
+### Chores
+
+- **release:** v2.3.0 ([182020a](https://github.com/LFSCamargo/nvim.setup/commit/182020ac0991bda49860aa5e74171be9204f57c5))
+
 ## [2.2.1] - 2026-11-22
 
 ### Refactoring
